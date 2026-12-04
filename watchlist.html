@@ -34,6 +34,15 @@
   .keybox { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:16px; }
   .keybox p { margin:0 0 10px; color:var(--muted); font-size:14px; }
   a { color:#7fb2ff; }
+  .name { cursor:pointer; }
+  h2 { font-size:22px; margin:28px 0 8px; }
+  .news-item { display:block; padding:12px 0; border-bottom:1px solid var(--line); text-decoration:none; color:var(--text); }
+  .news-item .h { font-weight:600; line-height:1.35; }
+  .news-item .meta { color:var(--muted); font-size:12px; margin-top:4px; }
+  .rating { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin:8px 0; }
+  .rbar { display:flex; height:12px; border-radius:6px; overflow:hidden; margin:8px 0; }
+  .rbar div { height:100%; }
+  .legend { display:flex; gap:14px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
 </style>
 </head>
 <body>
@@ -65,6 +74,12 @@
   </div>
 
   <div id="list"></div>
+
+  <!-- News + analyst ratings. Tap a stock name above to switch. -->
+  <h2 id="newsTitle">Market news</h2>
+  <div class="sub" style="margin-bottom:8px">Tap any stock name above to see its news and analyst ratings.</div>
+  <div id="rating"></div>
+  <div id="news"></div>
   <p class="sub" style="margin-top:16px">Live prices stream during US market hours (6:30 AM–1:00 PM PT). Outside those hours you see the last close.</p>
 </div>
 
@@ -154,7 +169,7 @@ function render() {
   if (sortMode === "losers")  list.sort((a, b) => (pct(quotes[a]) ?? 999) - (pct(quotes[b]) ?? 999));
   $("list").innerHTML = list.map(s => `
     <div class="row" id="row-${s}">
-      <div class="name"><div class="sym">${s}</div><div class="sub">${quotes[s]?.name || "…"}</div></div>
+      <div class="name" onclick="showStock('${s}')"><div class="sym">${s}</div><div class="sub">${quotes[s]?.name || "…"}</div></div>
       <div class="price" id="price-${s}"></div>
       <div class="pill" id="pill-${s}">—</div>
       <button class="del" title="Remove" onclick="deleteSymbol('${s}')">✕</button>
@@ -170,6 +185,54 @@ function updateRow(sym, flash) {
   if (flash) { priceEl.classList.remove("flash-up","flash-down"); void priceEl.offsetWidth; priceEl.classList.add("flash-" + flash); }
   pill.textContent = (p >= 0 ? "+" : "") + p.toFixed(2) + "%";
   pill.className = "pill " + (p > 0 ? "up" : p < 0 ? "down" : "flat");
+}
+
+// ---------- News + analyst ratings ----------
+const API = "https://finnhub.io/api/v1";
+const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const ymd = d => d.toISOString().slice(0, 10);
+
+function drawNews(items) {
+  $("news").innerHTML = items.slice(0, 10).map(n => {
+    const url = /^https?:\/\//.test(n.url) ? n.url : "#";
+    const when = new Date(n.datetime * 1000).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
+    return `<a class="news-item" href="${esc(url)}" target="_blank" rel="noopener">
+      <div class="h">${esc(n.headline)}</div>
+      <div class="meta">${esc(n.source)} · ${when}</div></a>`;
+  }).join("") || `<div class="sub">No recent news.</div>`;
+}
+
+async function loadMarketNews() {
+  $("newsTitle").textContent = "Market news";
+  $("rating").innerHTML = "";
+  const items = await fetch(`${API}/news?category=general&token=${apiKey}`).then(r => r.json()).catch(() => []);
+  drawNews(Array.isArray(items) ? items : []);
+}
+
+async function showStock(sym) {
+  $("newsTitle").textContent = sym + " news";
+  $("news").innerHTML = `<div class="sub">Loading…</div>`;
+  $("newsTitle").scrollIntoView({ behavior: "smooth" });
+
+  // Company news from the last 7 days
+  const to = new Date(), from = new Date(Date.now() - 7 * 864e5);
+  const items = await fetch(`${API}/company-news?symbol=${sym}&from=${ymd(from)}&to=${ymd(to)}&token=${apiKey}`).then(r => r.json()).catch(() => []);
+  drawNews(Array.isArray(items) ? items : []);
+
+  // Analyst recommendations (latest month)
+  const recs = await fetch(`${API}/stock/recommendation?symbol=${sym}&token=${apiKey}`).then(r => r.json()).catch(() => []);
+  const r = Array.isArray(recs) && recs[0];
+  if (!r) { $("rating").innerHTML = ""; return; }
+  const buy = r.strongBuy + r.buy, hold = r.hold, sell = r.sell + r.strongSell, total = buy + hold + sell || 1;
+  $("rating").innerHTML = `<div class="rating">
+    <b>Analyst ratings</b> <span class="sub">(${r.period}, ${total} analysts)</span>
+    <div class="rbar">
+      <div style="width:${buy/total*100}%;background:var(--up)"></div>
+      <div style="width:${hold/total*100}%;background:#8a93a3"></div>
+      <div style="width:${sell/total*100}%;background:var(--down)"></div>
+    </div>
+    <div class="legend"><span>Buy ${buy}</span><span>Hold ${hold}</span><span>Sell ${sell}</span>
+    <a href="#" onclick="loadMarketNews();return false">← Market news</a></div></div>`;
 }
 
 // ---------- Events ----------
@@ -189,7 +252,7 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
 // ---------- Start ----------
 function start() {
   $("keybox").style.display = "none";
-  render(); loadAll(); connectSocket();
+  render(); loadAll(); connectSocket(); loadMarketNews();
   setInterval(loadAll, 5 * 60 * 1000); // refresh previous close / names every 5 min
 }
 render();
