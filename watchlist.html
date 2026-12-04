@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Watchlist</title>
+<style>
+  :root { --bg:#0d0f13; --card:#161a21; --line:#252a33; --text:#f2f4f7; --muted:#8a93a3; --up:#2fa82a; --down:#e85b2f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:720px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { margin:0 0 4px; font-size:28px; }
+  .status { font-size:13px; color:var(--muted); margin-bottom:16px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#666; margin-right:6px; }
+  .dot.live { background:var(--up); }
+  .bar { display:flex; gap:8px; margin-bottom:12px; }
+  input { flex:1; background:var(--card); border:1px solid var(--line); color:var(--text); padding:12px; border-radius:12px; font-size:16px; text-transform:uppercase; }
+  button { background:var(--card); border:1px solid var(--line); color:var(--text); padding:10px 14px; border-radius:12px; font-size:15px; cursor:pointer; }
+  button.primary { background:var(--text); color:#000; font-weight:600; }
+  .tabs { display:flex; gap:8px; margin:8px 0 12px; }
+  .tabs button.active { background:var(--text); color:#000; }
+  .row { display:flex; align-items:center; gap:12px; padding:14px 0; border-bottom:1px solid var(--line); }
+  .name { flex:1; min-width:0; }
+  .sym { font-weight:700; font-size:18px; }
+  .sub { color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .price { text-align:right; font-variant-numeric:tabular-nums; min-width:80px; }
+  .pill { min-width:86px; text-align:center; padding:8px 10px; border-radius:10px; font-weight:700; color:#fff; font-variant-numeric:tabular-nums; }
+  .pill.up { background:var(--up); } .pill.down { background:var(--down); } .pill.flat { background:#3a3f48; }
+  .flash-up { animation:fu .8s; } .flash-down { animation:fd .8s; }
+  @keyframes fu { from { color:var(--up); } } @keyframes fd { from { color:var(--down); } }
+  .del { background:none; border:none; color:var(--muted); font-size:20px; padding:4px 6px; }
+  .del:hover { color:var(--down); }
+  .msg { color:var(--down); font-size:13px; min-height:18px; }
+  .keybox { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:16px; }
+  .keybox p { margin:0 0 10px; color:var(--muted); font-size:14px; }
+  a { color:#7fb2ff; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>My Watchlist</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span></div>
+
+  <!-- Step 1: API key (saved only in this browser) -->
+  <div class="keybox" id="keybox">
+    <p>Paste your free Finnhub API key (get one at <a href="https://finnhub.io/register" target="_blank">finnhub.io</a>). It is saved only in this browser.</p>
+    <div class="bar">
+      <input id="keyInput" type="password" placeholder="API key" style="text-transform:none">
+      <button class="primary" id="saveKey">Save</button>
+    </div>
+  </div>
+
+  <!-- Step 2: add a stock -->
+  <div class="bar">
+    <input id="symInput" placeholder="Add ticker, e.g. AAPL" maxlength="10">
+    <button class="primary" id="addBtn">Add</button>
+  </div>
+  <div class="msg" id="msg"></div>
+
+  <!-- Step 3: sort tabs -->
+  <div class="tabs">
+    <button data-sort="list" class="active">List order</button>
+    <button data-sort="gainers">Top gainers</button>
+    <button data-sort="losers">Top losers</button>
+  </div>
+
+  <div id="list"></div>
+  <p class="sub" style="margin-top:16px">Live prices stream during US market hours (6:30 AM–1:00 PM PT). Outside those hours you see the last close.</p>
+</div>
+
+<script>
+// ---------- State ----------
+const DEFAULT_SYMBOLS = ["NVDA","AMD","AVGO","TSM","MRVL","MSFT","META","ORCL","PLTR","PANW","COIN","TSLA","QQQ","SMH","IAU","SLV"];
+let symbols = JSON.parse(localStorage.getItem("wl_symbols") || "null") || DEFAULT_SYMBOLS;
+let apiKey = localStorage.getItem("wl_key") || "";
+let quotes = {};      // { AAPL: { price, prevClose, name } }
+let sortMode = "list";
+let socket = null;
+
+const $ = id => document.getElementById(id);
+const save = () => localStorage.setItem("wl_symbols", JSON.stringify(symbols));
+
+// ---------- Data: fetch a quote + company name ----------
+async function fetchQuote(sym) {
+  const base = "https://finnhub.io/api/v1";
+  const q = await fetch(`${base}/quote?symbol=${sym}&token=${apiKey}`).then(r => r.json());
+  if (!q || !q.c) throw new Error("No data for " + sym);
+  let name = quotes[sym]?.name;
+  if (!name) {
+    const p = await fetch(`${base}/stock/profile2?symbol=${sym}&token=${apiKey}`).then(r => r.json()).catch(() => ({}));
+    name = p.name || "";
+  }
+  quotes[sym] = { price: q.c, prevClose: q.pc, name };
+}
+
+async function loadAll() {
+  for (const s of symbols) {
+    try { await fetchQuote(s); } catch (e) { console.warn(e.message); }
+    render();
+    await new Promise(r => setTimeout(r, 250)); // stay under the free limit (60 calls/min)
+  }
+}
+
+// ---------- Live updates: WebSocket ----------
+function connectSocket() {
+  if (!apiKey) return;
+  if (socket) socket.close();
+  socket = new WebSocket(`wss://ws.finnhub.io?token=${apiKey}`);
+  socket.onopen = () => { setStatus(true); symbols.forEach(subscribe); };
+  socket.onclose = () => { setStatus(false); setTimeout(connectSocket, 5000); }; // auto-reconnect
+  socket.onmessage = e => {
+    const data = JSON.parse(e.data);
+    if (data.type !== "trade") return;
+    data.data.forEach(t => {
+      const q = quotes[t.s];
+      if (!q) return;
+      const old = q.price;
+      q.price = t.p;
+      updateRow(t.s, t.p > old ? "up" : t.p < old ? "down" : "");
+    });
+  };
+}
+function subscribe(sym)   { socket?.readyState === 1 && socket.send(JSON.stringify({ type: "subscribe", symbol: sym })); }
+function unsubscribe(sym) { socket?.readyState === 1 && socket.send(JSON.stringify({ type: "unsubscribe", symbol: sym })); }
+function setStatus(live) {
+  $("dot").classList.toggle("live", live);
+  $("statusText").textContent = live ? "Live" : "Reconnecting…";
+}
+
+// ---------- Add / delete ----------
+async function addSymbol() {
+  const sym = $("symInput").value.trim().toUpperCase();
+  $("msg").textContent = "";
+  if (!sym) return;
+  if (!apiKey) return ($("msg").textContent = "Save your API key first.");
+  if (symbols.includes(sym)) return ($("msg").textContent = sym + " is already in your list.");
+  try {
+    await fetchQuote(sym);
+    symbols.push(sym); save(); subscribe(sym);
+    $("symInput").value = ""; render();
+  } catch { $("msg").textContent = "Couldn't find " + sym + "."; }
+}
+function deleteSymbol(sym) {
+  symbols = symbols.filter(s => s !== sym);
+  delete quotes[sym]; unsubscribe(sym); save(); render();
+}
+
+// ---------- Rendering ----------
+const pct = q => q && q.prevClose ? ((q.price - q.prevClose) / q.prevClose) * 100 : null;
+
+function render() {
+  let list = [...symbols];
+  if (sortMode === "gainers") list.sort((a, b) => (pct(quotes[b]) ?? -999) - (pct(quotes[a]) ?? -999));
+  if (sortMode === "losers")  list.sort((a, b) => (pct(quotes[a]) ?? 999) - (pct(quotes[b]) ?? 999));
+  $("list").innerHTML = list.map(s => `
+    <div class="row" id="row-${s}">
+      <div class="name"><div class="sym">${s}</div><div class="sub">${quotes[s]?.name || "…"}</div></div>
+      <div class="price" id="price-${s}"></div>
+      <div class="pill" id="pill-${s}">—</div>
+      <button class="del" title="Remove" onclick="deleteSymbol('${s}')">✕</button>
+    </div>`).join("");
+  list.forEach(s => updateRow(s));
+}
+
+function updateRow(sym, flash) {
+  const q = quotes[sym], p = pct(q);
+  const priceEl = $("price-" + sym), pill = $("pill-" + sym);
+  if (!priceEl || !q) return;
+  priceEl.textContent = "$" + q.price.toFixed(2);
+  if (flash) { priceEl.classList.remove("flash-up","flash-down"); void priceEl.offsetWidth; priceEl.classList.add("flash-" + flash); }
+  pill.textContent = (p >= 0 ? "+" : "") + p.toFixed(2) + "%";
+  pill.className = "pill " + (p > 0 ? "up" : p < 0 ? "down" : "flat");
+}
+
+// ---------- Events ----------
+$("addBtn").onclick = addSymbol;
+$("symInput").addEventListener("keydown", e => e.key === "Enter" && addSymbol());
+$("saveKey").onclick = () => {
+  apiKey = $("keyInput").value.trim();
+  if (!apiKey) return;
+  localStorage.setItem("wl_key", apiKey);
+  start();
+};
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active"); sortMode = b.dataset.sort; render();
+});
+
+// ---------- Start ----------
+function start() {
+  $("keybox").style.display = "none";
+  render(); loadAll(); connectSocket();
+  setInterval(loadAll, 5 * 60 * 1000); // refresh previous close / names every 5 min
+}
+render();
+if (apiKey) start();
+</script>
+</body>
+</html>
