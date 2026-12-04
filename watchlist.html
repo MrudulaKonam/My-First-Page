@@ -42,6 +42,17 @@
   .rating { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin:8px 0; }
   .rbar { display:flex; height:12px; border-radius:6px; overflow:hidden; margin:8px 0; }
   .rbar div { height:100%; }
+  table.sig { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; }
+  table.sig th { text-align:right; color:var(--muted); font-weight:500; padding:8px 6px; cursor:pointer; border-bottom:1px solid var(--line); white-space:nowrap; }
+  table.sig th:first-child, table.sig td:first-child { text-align:left; }
+  table.sig th.on { color:var(--text); }
+  table.sig td { text-align:right; padding:10px 6px; border-bottom:1px solid var(--line); }
+  .g { color:var(--up); } .r { color:var(--down); } .warn { color:#f5b82e; font-weight:600; }
+  .alertbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); font-size:14px; margin-bottom:8px; }
+  .alertbar input { flex:0 0 64px; padding:8px; text-align:center; }
+  #toasts { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); display:flex; flex-direction:column; gap:8px; z-index:10; width:min(92vw,420px); }
+  .toast { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--up); border-radius:12px; padding:12px 14px; box-shadow:0 6px 20px rgba(0,0,0,.4); }
+  .toast.down { border-left-color:var(--down); }
   .legend { display:flex; gap:14px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
 </style>
 </head>
@@ -66,6 +77,13 @@
   </div>
   <div class="msg" id="msg"></div>
 
+  <!-- Price alerts -->
+  <div class="alertbar">
+    Alert me when a stock moves ±
+    <input id="alertPct" type="number" min="1" step="0.5">%
+    <button id="notifyBtn">Enable notifications</button>
+  </div>
+
   <!-- Step 3: sort tabs -->
   <div class="tabs">
     <button data-sort="list" class="active">List order</button>
@@ -75,11 +93,19 @@
 
   <div id="list"></div>
 
+  <!-- Signals: compare your stocks on analyst ratings and price trend -->
+  <h2>Signals</h2>
+  <div class="sub" style="margin-bottom:8px;white-space:normal">Ranks your watchlist by analyst ratings, price trend and upcoming earnings. Loads automatically once a day. These are data points, not predictions or advice. Tap a column heading to sort.</div>
+  <button id="sigBtn">Refresh signals</button>
+  <div id="sigStatus" class="sub" style="margin:8px 0"></div>
+  <div id="signals"></div>
+
   <!-- News + analyst ratings. Tap a stock name above to switch. -->
   <h2 id="newsTitle">Market news</h2>
   <div class="sub" style="margin-bottom:8px">Tap any stock name above to see its news and analyst ratings.</div>
   <div id="rating"></div>
   <div id="news"></div>
+  <div id="toasts"></div>
   <p class="sub" style="margin-top:16px">Live prices stream during US market hours (6:30 AM–1:00 PM PT). Outside those hours you see the last close.</p>
 </div>
 
@@ -185,12 +211,13 @@ function updateRow(sym, flash) {
   if (flash) { priceEl.classList.remove("flash-up","flash-down"); void priceEl.offsetWidth; priceEl.classList.add("flash-" + flash); }
   pill.textContent = (p >= 0 ? "+" : "") + p.toFixed(2) + "%";
   pill.className = "pill " + (p > 0 ? "up" : p < 0 ? "down" : "flat");
+  checkAlert(sym, p);
 }
 
 // ---------- News + analyst ratings ----------
 const API = "https://finnhub.io/api/v1";
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
-const ymd = d => d.toISOString().slice(0, 10);
+const ymd = d => d.toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
 
 function drawNews(items) {
   $("news").innerHTML = items.slice(0, 10).map(n => {
@@ -235,6 +262,150 @@ async function showStock(sym) {
     <a href="#" onclick="loadMarketNews();return false">← Market news</a></div></div>`;
 }
 
+// ---------- Signals ----------
+// For each stock: % of analysts saying Buy, 3-month return, and where the price sits in its 52-week range.
+// Saved with today's date so they load automatically once a day.
+const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+let saved = JSON.parse(localStorage.getItem("wl_signals") || "null");
+let signals = saved?.data || {};
+let sigSort = "buy";
+const SIG_COLS = [
+  ["buy",  "Analyst Buy %"],
+  ["ret3", "3-mo return"],
+  ["pos",  "52-wk range"],
+  ["earn", "Earnings"],
+];
+let earnings = {}; // { NVDA: "2026-12-10" }
+
+async function loadEarnings() {
+  const from = new Date(), to = new Date(Date.now() + 45 * 864e5);
+  const res = await fetch(`${API}/calendar/earnings?from=${ymd(from)}&to=${ymd(to)}&token=${apiKey}`).then(r => r.json()).catch(() => ({}));
+  earnings = {};
+  (res.earningsCalendar || []).forEach(e => {
+    if (!earnings[e.symbol] || e.date < earnings[e.symbol]) earnings[e.symbol] = e.date;
+  });
+}
+const daysUntil = date => Math.round((new Date(date + "T00:00") - new Date(today() + "T00:00")) / 864e5);
+
+let sigRunning = false;
+async function loadSignals() {
+  if (sigRunning) return;
+  sigRunning = true;
+  $("sigBtn").disabled = true;
+  $("sigStatus").textContent = "Loading earnings calendar…";
+  await loadEarnings();
+  for (let i = 0; i < symbols.length; i++) {
+    const s = symbols[i];
+    $("sigStatus").textContent = `Loading ${s} (${i + 1} of ${symbols.length})…`;
+    try {
+      const [recs, m] = await Promise.all([
+        fetch(`${API}/stock/recommendation?symbol=${s}&token=${apiKey}`).then(r => r.json()),
+        fetch(`${API}/stock/metric?symbol=${s}&metric=all&token=${apiKey}`).then(r => r.json()),
+      ]);
+      const r = Array.isArray(recs) && recs[0];
+      const total = r ? r.strongBuy + r.buy + r.hold + r.sell + r.strongSell : 0;
+      const met = m?.metric || {};
+      const price = quotes[s]?.price, hi = met["52WeekHigh"], lo = met["52WeekLow"];
+      signals[s] = {
+        buy:  total ? (r.strongBuy + r.buy) / total * 100 : null,
+        n:    total,
+        ret3: met["13WeekPriceReturnDaily"] ?? null,
+        pos:  price && hi > lo ? (price - lo) / (hi - lo) * 100 : null,
+        earnDate: earnings[s] || null,
+      };
+    } catch { signals[s] = { earnDate: earnings[s] || null }; }
+    drawSignals();
+    await new Promise(r => setTimeout(r, 3000)); // 2 calls per stock; leaves room for live prices under 60 calls/min
+  }
+  const time = new Date().toLocaleTimeString([], { hour:"numeric", minute:"2-digit" });
+  localStorage.setItem("wl_signals", JSON.stringify({ date: today(), time, data: signals }));
+  $("sigStatus").textContent = "Updated today at " + time;
+  $("sigBtn").disabled = false;
+  sigRunning = false;
+}
+
+// Load automatically if today's signals haven't been loaded yet.
+function autoSignals() {
+  saved = JSON.parse(localStorage.getItem("wl_signals") || "null");
+  if (saved?.date === today()) {
+    $("sigStatus").textContent = "Updated today at " + saved.time;
+    drawSignals();
+  } else {
+    loadSignals();
+  }
+}
+
+function drawSignals() {
+  // Earnings sorts soonest first; other columns sort highest first.
+  Object.values(signals).forEach(d => {
+    const n = d.earnDate ? daysUntil(d.earnDate) : null;
+    d.earnDays = n != null && n >= 0 ? n : null;
+    d.earn = d.earnDays != null ? -d.earnDays : null;
+  });
+  const rows = Object.keys(signals).filter(s => symbols.includes(s))
+    .sort((a, b) => (signals[b][sigSort] ?? -1e9) - (signals[a][sigSort] ?? -1e9));
+  const earnText = d => d.earnDays == null ? "—"
+    : d.earnDays === 0 ? `<span class="warn">Today</span>`
+    : d.earnDays <= 7 ? `<span class="warn">in ${d.earnDays}d</span>`
+    : new Date(d.earnDate + "T00:00").toLocaleDateString([], { month:"short", day:"numeric" });
+  const fmt = (v, signed) => v == null ? "—" : (signed && v > 0 ? "+" : "") + v.toFixed(0) + "%";
+  const cls = v => v == null ? "" : v > 0 ? "g" : v < 0 ? "r" : "";
+  $("signals").innerHTML = `<table class="sig">
+    <tr><th>Stock</th>${SIG_COLS.map(([k, l]) => `<th class="${k === sigSort ? "on" : ""}" onclick="sigSort='${k}';drawSignals()">${l}${k === sigSort ? " ↓" : ""}</th>`).join("")}</tr>
+    ${rows.map(s => { const d = signals[s]; return `<tr>
+      <td><b>${s}</b></td>
+      <td>${fmt(d.buy)}<span class="sub"> ${d.n ? "of " + d.n : ""}</span></td>
+      <td class="${cls(d.ret3)}">${fmt(d.ret3, true)}</td>
+      <td>${d.pos == null ? "—" : d.pos.toFixed(0) + "% <span class='sub'>" + (d.pos > 85 ? "near high" : d.pos < 15 ? "near low" : "") + "</span>"}</td>
+      <td>${earnText(d)}</td>
+    </tr>`; }).join("")}
+  </table>
+  <div class="sub" style="margin-top:8px;white-space:normal">52-wk range: 0% = at its 1-year low, 100% = at its 1-year high. Earnings in yellow = within 7 days, when prices often move sharply.</div>`;
+}
+
+$("sigBtn").onclick = loadSignals;
+
+// ---------- Price alerts ----------
+// One alert per stock, per direction, per day, when its daily move crosses your threshold.
+let alertPct = parseFloat(localStorage.getItem("wl_alertPct")) || 5;
+let alerted = JSON.parse(localStorage.getItem("wl_alerted") || "{}");
+if (alerted.date !== today()) alerted = { date: today() };
+$("alertPct").value = alertPct;
+$("alertPct").onchange = () => {
+  alertPct = Math.max(0.5, parseFloat($("alertPct").value) || 5);
+  $("alertPct").value = alertPct;
+  localStorage.setItem("wl_alertPct", alertPct);
+};
+
+function updateNotifyBtn() {
+  const btn = $("notifyBtn");
+  if (!("Notification" in window)) { btn.style.display = "none"; return; }
+  if (Notification.permission === "granted") { btn.textContent = "Notifications on ✓"; btn.disabled = true; }
+  if (Notification.permission === "denied") { btn.textContent = "Notifications blocked"; btn.disabled = true; }
+}
+$("notifyBtn").onclick = () => Notification.requestPermission().then(updateNotifyBtn);
+updateNotifyBtn();
+
+function checkAlert(sym, p) {
+  if (p == null || Math.abs(p) < alertPct) return;
+  if (alerted.date !== today()) alerted = { date: today() };
+  const key = sym + (p > 0 ? "+" : "-");
+  if (alerted[key]) return;
+  alerted[key] = true;
+  localStorage.setItem("wl_alerted", JSON.stringify(alerted));
+  const text = `${sym} is ${p > 0 ? "up" : "down"} ${Math.abs(p).toFixed(2)}% today`;
+  showToast(text, p > 0 ? "up" : "down");
+  if ("Notification" in window && Notification.permission === "granted") new Notification("Watchlist alert", { body: text });
+}
+
+function showToast(text, dir) {
+  const t = document.createElement("div");
+  t.className = "toast " + dir;
+  t.textContent = (dir === "up" ? "▲ " : "▼ ") + text;
+  $("toasts").appendChild(t);
+  setTimeout(() => t.remove(), 8000);
+}
+
 // ---------- Events ----------
 $("addBtn").onclick = addSymbol;
 $("symInput").addEventListener("keydown", e => e.key === "Enter" && addSymbol());
@@ -252,7 +423,12 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
 // ---------- Start ----------
 function start() {
   $("keybox").style.display = "none";
-  render(); loadAll(); connectSocket(); loadMarketNews();
+  render(); connectSocket(); loadMarketNews();
+  // Prices first, then signals 30 seconds later, so startup stays under the free 60 calls/min.
+  if (saved?.date === today()) autoSignals(); // already loaded today → show saved signals now
+  else loadAll().then(() => setTimeout(autoSignals, 30000));
+  if (saved?.date === today()) loadAll();
+  setInterval(() => { if (saved?.date !== today()) autoSignals(); }, 60 * 60 * 1000); // new day → reload
   setInterval(loadAll, 5 * 60 * 1000); // refresh previous close / names every 5 min
 }
 render();
