@@ -64,13 +64,18 @@
   .heat-legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--muted); margin:-12px 0 20px; }
   .heat-legend i { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin-right:5px; }
   .tile:hover { outline:2px solid #fff; outline-offset:-2px; }
+  .newscols { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+  @media (max-width:600px) { .newscols { grid-template-columns:1fr; } }
+  h3 { font-size:16px; margin:8px 0 4px; } h3.pos { color:var(--up); } h3.neg { color:var(--down); }
+  .chip { display:inline-block; font-size:11px; font-weight:700; padding:2px 6px; border-radius:6px; background:#252b35; color:var(--text); margin-right:6px; vertical-align:1px; }
+  .empty { color:var(--muted); font-size:14px; padding:14px 0; }
   .legend { display:flex; gap:14px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>My Watchlist</h1>
-  <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span></div>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span> · <span id="refreshText">Auto-refresh every 5 s</span></div>
 
   <!-- Step 1: API key (saved only in this browser) -->
   <div class="keybox" id="keybox">
@@ -122,10 +127,25 @@
   <div id="sigStatus" class="sub" style="margin:8px 0"></div>
   <div id="signals"></div>
 
-  <!-- News + analyst ratings. Tap a stock name above to switch. -->
-  <h2 id="newsTitle">Market news</h2>
-  <div class="sub" style="margin-bottom:8px">Tap any stock name above to see its news and analyst ratings.</div>
-  <div id="rating"></div>
+  <!-- Selected stock: appears when you tap a stock name or heatmap tile -->
+  <div id="detail" style="display:none">
+    <h2 id="detailTitle"></h2>
+    <div id="rating"></div>
+    <div id="detailNews"></div>
+    <p><a href="#" onclick="closeDetail();return false">✕ Close</a></p>
+  </div>
+
+  <!-- Section 1: news about the stocks in your list, split by tone -->
+  <h2>Your stocks in the news</h2>
+  <div class="sub" style="white-space:normal;margin-bottom:8px">Latest headlines about your watchlist, split into positive and negative. Tone is based on words in the headline, so read the article before deciding anything. <span id="stockNewsStatus"></span></div>
+  <div class="newscols">
+    <div><h3 class="pos">▲ Positive news</h3><div id="posNews"></div></div>
+    <div><h3 class="neg">▼ Negative news</h3><div id="negNews"></div></div>
+  </div>
+
+  <!-- Section 2: general news about the whole market -->
+  <h2>Market news</h2>
+  <div class="sub" style="white-space:normal;margin-bottom:8px">General news about all stocks. Tap any stock name above for its own news and analyst ratings. <span id="marketNewsStatus"></span></div>
   <div id="news"></div>
   <div id="toasts"></div>
   <p class="sub" style="margin-top:16px">Live prices stream during US market hours (6:30 AM–1:00 PM PT). Outside those hours you see the last close.</p>
@@ -141,17 +161,46 @@ let sortMode = "list";
 let socket = null;
 
 const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- API calls: one queue keeps us under the free plan's 60 calls/minute ----------
+// Every request goes through api(). Price requests (priority) jump to the front of the line.
+const API = "https://finnhub.io/api/v1";
+const MAX_PER_MIN = 55;
+const callTimes = [], queue = [];
+let pumping = false;
+function api(path, priority = false) {
+  return new Promise(resolve => {
+    const job = { path, priority, resolve };
+    priority ? queue.unshift(job) : queue.push(job);
+    pump();
+  });
+}
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  while (queue.length) {
+    const now = Date.now();
+    while (callTimes.length && now - callTimes[0] > 60000) callTimes.shift();
+    if (callTimes.length >= MAX_PER_MIN) { await sleep(60000 - (now - callTimes[0]) + 50); continue; }
+    const job = queue.shift();
+    callTimes.push(Date.now());
+    const sep = job.path.includes("?") ? "&" : "?";
+    fetch(`${API}${job.path}${sep}token=${apiKey}`)
+      .then(r => r.ok ? r.json() : null).catch(() => null).then(job.resolve);
+  }
+  pumping = false;
+}
 const save = () => localStorage.setItem("wl_symbols", JSON.stringify(symbols));
 
 // ---------- Data: fetch a quote + company name ----------
 async function fetchQuote(sym) {
-  const base = "https://finnhub.io/api/v1";
-  const q = await fetch(`${base}/quote?symbol=${sym}&token=${apiKey}`).then(r => r.json());
+  const q = await api(`/quote?symbol=${sym}`, true);
   if (!q || !q.c) throw new Error("No data for " + sym);
   let { name, industry, cap } = quotes[sym] || {};
   if (name === undefined) {
     // Company profile: name, industry and market cap (used to size heatmap tiles)
-    const p = await fetch(`${base}/stock/profile2?symbol=${sym}&token=${apiKey}`).then(r => r.json()).catch(() => ({}));
+    const p = (await api(`/stock/profile2?symbol=${sym}`, true)) || {};
     name = p.name || "";
     industry = p.finnhubIndustry || "";
     cap = p.marketCapitalization || 0;
@@ -163,8 +212,22 @@ async function loadAll() {
   for (const s of symbols) {
     try { await fetchQuote(s); } catch (e) { console.warn(e.message); }
     render();
-    await new Promise(r => setTimeout(r, 250)); // stay under the free limit (60 calls/min)
   }
+}
+
+// ---------- Auto-refresh every 5 seconds ----------
+// Live trades already arrive through the WebSocket. Every 5 s we also re-check 2 stocks
+// (taking turns through your list) and redraw the list, sorting and heatmap.
+let turn = 0;
+function tick() {
+  const waiting = queue.filter(j => j.priority).length;
+  if (waiting < 4) {
+    for (let k = 0; k < Math.min(2, symbols.length); k++) {
+      fetchQuote(symbols[turn++ % symbols.length]).catch(() => {});
+    }
+  }
+  render();
+  $("refreshText").textContent = "Auto-refresh every 5 s · " + new Date().toLocaleTimeString([], { hour:"numeric", minute:"2-digit", second:"2-digit" });
 }
 
 // ---------- Live updates: WebSocket ----------
@@ -216,9 +279,11 @@ const pct = q => q && q.prevClose ? ((q.price - q.prevClose) / q.prevClose) * 10
 
 function render() {
   let list = [...symbols];
-  if (sortMode === "gainers") list.sort((a, b) => (pct(quotes[b]) ?? -999) - (pct(quotes[a]) ?? -999));
-  if (sortMode === "losers")  list.sort((a, b) => (pct(quotes[a]) ?? 999) - (pct(quotes[b]) ?? 999));
-  $("list").innerHTML = list.map(s => `
+  // Top gainers: only stocks that are up today. Top losers: only stocks that are down.
+  if (sortMode === "gainers") list = list.filter(s => pct(quotes[s]) > 0).sort((a, b) => pct(quotes[b]) - pct(quotes[a]));
+  if (sortMode === "losers")  list = list.filter(s => pct(quotes[s]) < 0).sort((a, b) => pct(quotes[a]) - pct(quotes[b]));
+  const emptyMsg = sortMode === "gainers" ? "No stocks in your list are up today." : sortMode === "losers" ? "No stocks in your list are down today." : "";
+  $("list").innerHTML = (!list.length && emptyMsg) ? `<div class="empty">${emptyMsg}</div>` : list.map(s => `
     <div class="row" id="row-${s}">
       <div class="name" onclick="showStock('${s}')"><div class="sym">${s}</div><div class="sub">${esc(quotes[s]?.name) || "…"}</div></div>
       <div class="price" id="price-${s}"></div>
@@ -327,53 +392,86 @@ function updateTile(sym) {
 let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawHeatmap, 150); });
 
-// ---------- News + analyst ratings ----------
-const API = "https://finnhub.io/api/v1";
+// ---------- News ----------
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const ymd = d => d.toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
+const clock = () => new Date().toLocaleTimeString([], { hour:"numeric", minute:"2-digit" });
 
-function drawNews(items) {
-  $("news").innerHTML = items.slice(0, 10).map(n => {
-    const url = /^https?:\/\//.test(n.url) ? n.url : "#";
-    const when = new Date(n.datetime * 1000).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
-    return `<a class="news-item" href="${esc(url)}" target="_blank" rel="noopener">
-      <div class="h">${esc(n.headline)}</div>
-      <div class="meta">${esc(n.source)} · ${when}</div></a>`;
-  }).join("") || `<div class="sub">No recent news.</div>`;
+function newsItem(n) {
+  const url = /^https?:\/\//.test(n.url) ? n.url : "#";
+  const when = new Date(n.datetime * 1000).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
+  return `<a class="news-item" href="${esc(url)}" target="_blank" rel="noopener">
+    <div class="h">${n.sym ? `<span class="chip">${esc(n.sym)}</span>` : ""}${esc(n.headline)}</div>
+    <div class="meta">${esc(n.source)} · ${when}</div></a>`;
+}
+function drawNews(items, el, emptyText = "No news right now.") {
+  $(el).innerHTML = items.map(newsItem).join("") || `<div class="empty">${emptyText}</div>`;
 }
 
+// Tone from headline words: more positive words → positive, more negative words → negative
+const POS = /\b(beats?|surg(e|es|ed|ing)|soar(s|ed|ing)?|jump(s|ed)?|rall(y|ies|ied)|gains?|gained|record|upgrade[sd]?|raises?|raised|strong(er)?|growth|profits?|profitable|outperform(s|ed)?|bullish|tops|topped|rises?|rising|rose|boost(s|ed)?|wins?|won|approv(al|ed|es)|partnership|expand(s|ed)?|climb(s|ed)?|higher|buy)\b/gi;
+const NEG = /\b(miss(es|ed)?|plung(e|es|ed)|falls?|fallen|fell|drops?|dropped|slump(s|ed)?|downgrade[sd]?|cuts?|weak(er|ness)?|loss(es)?|lawsuits?|sue[sd]?|probe|investigation|recall(s|ed)?|bearish|sinks?|sank|tumbl(e|es|ed)|declin(e|es|ed)|warn(s|ed|ing)?|layoffs?|fraud|slides?|slid|crash(es|ed)?|sell-?off|concerns?|lower|halt(s|ed)?)\b/gi;
+function tone(n) {
+  const text = `${n.headline} ${n.headline} ${n.summary || ""}`; // headline counts double
+  const p = (text.match(POS) || []).length, m = (text.match(NEG) || []).length;
+  return p > m ? 1 : m > p ? -1 : 0;
+}
+
+// Section 1: news about your stocks (last 3 days), split into positive and negative
+async function loadStockNews() {
+  const from = ymd(new Date(Date.now() - 3 * 864e5)), to = ymd(new Date());
+  const seen = new Set(), all = [];
+  $("stockNewsStatus").textContent = "Loading…";
+  for (const s of [...symbols]) {
+    const items = await api(`/company-news?symbol=${s}&from=${from}&to=${to}`);
+    (Array.isArray(items) ? items : []).slice(0, 6).forEach(n => {
+      if (!n.headline || seen.has(n.headline)) return;
+      seen.add(n.headline);
+      all.push({ ...n, sym: s, tone: tone(n) });
+    });
+    drawStockNews(all);
+  }
+  $("stockNewsStatus").textContent = "Updated " + clock() + ", refreshes every 10 min.";
+}
+function drawStockNews(all) {
+  const pick = t => all.filter(n => n.tone === t).sort((a, b) => b.datetime - a.datetime).slice(0, 8);
+  drawNews(pick(1), "posNews", "No positive headlines yet.");
+  drawNews(pick(-1), "negNews", "No negative headlines yet.");
+}
+
+// Section 2: general market news
 async function loadMarketNews() {
-  $("newsTitle").textContent = "Market news";
-  $("rating").innerHTML = "";
-  const items = await fetch(`${API}/news?category=general&token=${apiKey}`).then(r => r.json()).catch(() => []);
-  drawNews(Array.isArray(items) ? items : []);
+  const items = await api(`/news?category=general`);
+  drawNews((Array.isArray(items) ? items : []).slice(0, 10), "news");
+  $("marketNewsStatus").textContent = "Updated " + clock() + ".";
 }
 
+// Selected stock: its news + analyst ratings
 async function showStock(sym) {
-  $("newsTitle").textContent = sym + " news";
-  $("news").innerHTML = `<div class="sub">Loading…</div>`;
-  $("newsTitle").scrollIntoView({ behavior: "smooth" });
+  $("detail").style.display = "";
+  $("detailTitle").textContent = sym + " news";
+  $("detailNews").innerHTML = `<div class="empty">Loading…</div>`;
+  $("rating").innerHTML = "";
+  $("detail").scrollIntoView({ behavior: "smooth" });
 
-  // Company news from the last 7 days
   const to = new Date(), from = new Date(Date.now() - 7 * 864e5);
-  const items = await fetch(`${API}/company-news?symbol=${sym}&from=${ymd(from)}&to=${ymd(to)}&token=${apiKey}`).then(r => r.json()).catch(() => []);
-  drawNews(Array.isArray(items) ? items : []);
+  const items = await api(`/company-news?symbol=${sym}&from=${ymd(from)}&to=${ymd(to)}`, true);
+  drawNews((Array.isArray(items) ? items : []).slice(0, 10), "detailNews", "No news in the last 7 days.");
 
-  // Analyst recommendations (latest month)
-  const recs = await fetch(`${API}/stock/recommendation?symbol=${sym}&token=${apiKey}`).then(r => r.json()).catch(() => []);
+  const recs = await api(`/stock/recommendation?symbol=${sym}`, true);
   const r = Array.isArray(recs) && recs[0];
-  if (!r) { $("rating").innerHTML = ""; return; }
+  if (!r) return;
   const buy = r.strongBuy + r.buy, hold = r.hold, sell = r.sell + r.strongSell, total = buy + hold + sell || 1;
   $("rating").innerHTML = `<div class="rating">
-    <b>Analyst ratings</b> <span class="sub">(${r.period}, ${total} analysts)</span>
+    <b>Analyst ratings</b> <span class="sub">(${esc(r.period)}, ${total} analysts)</span>
     <div class="rbar">
       <div style="width:${buy/total*100}%;background:var(--up)"></div>
       <div style="width:${hold/total*100}%;background:#8a93a3"></div>
       <div style="width:${sell/total*100}%;background:var(--down)"></div>
     </div>
-    <div class="legend"><span>Buy ${buy}</span><span>Hold ${hold}</span><span>Sell ${sell}</span>
-    <a href="#" onclick="loadMarketNews();return false">← Market news</a></div></div>`;
+    <div class="legend"><span>Buy ${buy}</span><span>Hold ${hold}</span><span>Sell ${sell}</span></div></div>`;
 }
+function closeDetail() { $("detail").style.display = "none"; }
 
 // ---------- Signals ----------
 // For each stock: % of analysts saying Buy, 3-month return, and where the price sits in its 52-week range.
@@ -392,7 +490,7 @@ let earnings = {}; // { NVDA: "2026-12-10" }
 
 async function loadEarnings() {
   const from = new Date(), to = new Date(Date.now() + 45 * 864e5);
-  const res = await fetch(`${API}/calendar/earnings?from=${ymd(from)}&to=${ymd(to)}&token=${apiKey}`).then(r => r.json()).catch(() => ({}));
+  const res = (await api(`/calendar/earnings?from=${ymd(from)}&to=${ymd(to)}`)) || {};
   earnings = {};
   (res.earningsCalendar || []).forEach(e => {
     if (!earnings[e.symbol] || e.date < earnings[e.symbol]) earnings[e.symbol] = e.date;
@@ -412,8 +510,8 @@ async function loadSignals() {
     $("sigStatus").textContent = `Loading ${s} (${i + 1} of ${symbols.length})…`;
     try {
       const [recs, m] = await Promise.all([
-        fetch(`${API}/stock/recommendation?symbol=${s}&token=${apiKey}`).then(r => r.json()),
-        fetch(`${API}/stock/metric?symbol=${s}&metric=all&token=${apiKey}`).then(r => r.json()),
+        api(`/stock/recommendation?symbol=${s}`),
+        api(`/stock/metric?symbol=${s}&metric=all`),
       ]);
       const r = Array.isArray(recs) && recs[0];
       const total = r ? r.strongBuy + r.buy + r.hold + r.sell + r.strongSell : 0;
@@ -428,7 +526,6 @@ async function loadSignals() {
       };
     } catch { signals[s] = { earnDate: earnings[s] || null }; }
     drawSignals();
-    await new Promise(r => setTimeout(r, 3000)); // 2 calls per stock; leaves room for live prices under 60 calls/min
   }
   const time = new Date().toLocaleTimeString([], { hour:"numeric", minute:"2-digit" });
   localStorage.setItem("wl_signals", JSON.stringify({ date: today(), time, data: signals }));
@@ -536,13 +633,13 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
 // ---------- Start ----------
 function start() {
   $("keybox").style.display = "none";
-  render(); connectSocket(); loadMarketNews();
-  // Prices first, then signals 30 seconds later, so startup stays under the free 60 calls/min.
-  if (saved?.date === today()) autoSignals(); // already loaded today → show saved signals now
-  else loadAll().then(() => setTimeout(autoSignals, 30000));
-  if (saved?.date === today()) loadAll();
-  setInterval(() => { if (saved?.date !== today()) autoSignals(); }, 60 * 60 * 1000); // new day → reload
-  setInterval(loadAll, 5 * 60 * 1000); // refresh previous close / names every 5 min
+  render(); connectSocket();
+  // Prices first; then news and signals. The api() queue spaces out the calls.
+  loadAll().then(() => { loadMarketNews(); autoSignals(); loadStockNews(); });
+  setInterval(tick, 5000);                                  // prices, sorting, heatmap: every 5 s
+  setInterval(loadMarketNews, 60 * 1000);                   // market news: every minute
+  setInterval(loadStockNews, 10 * 60 * 1000);               // your stocks' news: every 10 min
+  setInterval(() => { if (saved?.date !== today()) autoSignals(); }, 60 * 60 * 1000); // new day → reload signals
 }
 render();
 if (apiKey) start();
