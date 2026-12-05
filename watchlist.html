@@ -69,16 +69,19 @@
   h3 { font-size:16px; margin:8px 0 4px; } h3.pos { color:var(--up); } h3.neg { color:var(--down); }
   .chip { display:inline-block; font-size:11px; font-weight:700; padding:2px 6px; border-radius:6px; background:#252b35; color:var(--text); margin-right:6px; vertical-align:1px; }
   .empty { color:var(--muted); font-size:14px; padding:14px 0; }
-  .mkt { display:flex; gap:12px; overflow-x:auto; scroll-snap-type:x mandatory; -webkit-overflow-scrolling:touch; margin:12px 0 6px; padding-bottom:4px; }
-  .mkt-card { flex:0 0 88%; scroll-snap-align:start; background:#1f242b; border:none; border-radius:4px; padding:14px 14px 8px; }
-  .mkt-h { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
-  .mkt-h b { font-size:20px; letter-spacing:.3px; color:#fff; }
-  .mkt-tag { font-size:13px; font-weight:600; color:#5fa8ff; white-space:nowrap; }
+  .mkt { background:#1f242b; border-radius:4px; padding:10px 14px 12px; margin:12px 0 20px; }
+  .mkt-tabs { display:flex; gap:24px; border-bottom:1px solid #3a414b; margin-bottom:10px; }
+  .mkt-tabs button { background:none; border:none; border-radius:0; padding:6px 0; margin-bottom:-1px; font-size:17px; font-weight:700; color:#8a93a3; border-bottom:3px solid transparent; letter-spacing:.4px; }
+  .mkt-tabs button.on { color:#5fa8ff; border-bottom-color:#5fa8ff; }
+  .mkt-tag { margin-left:auto; align-self:center; font-size:12px; font-weight:600; color:#8a93a3; white-space:nowrap; }
   .mkt-tag.live::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--up); margin-right:5px; }
-  .mkt-hl { font-size:16px; line-height:1.35; margin:6px 0 6px; min-height:20px; color:#d7dce3; text-decoration:none; display:block; }
-  .mkt-dots { display:flex; justify-content:center; gap:6px; margin-bottom:16px; }
-  .mkt-dots i { width:6px; height:6px; border-radius:50%; background:var(--line); }
-  .mkt-dots i.on { background:#5fa8ff; }
+  .idx-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:8px; }
+  @media (max-width:520px) { .idx-row { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  .idx-b { border-radius:3px; padding:8px 10px; transition:background .6s; font-variant-numeric:tabular-nums; }
+  .idx-b .n { font-weight:700; font-size:14px; }
+  .idx-b .c { display:flex; justify-content:space-between; align-items:baseline; font-weight:700; font-size:17px; margin-top:2px; }
+  .idx-b .f { font-size:11px; opacity:.8; margin-top:2px; }
+  .mkt-hl { display:block; font-size:16px; font-weight:700; line-height:1.35; margin-top:8px; color:#fff; text-decoration:none; }
   .legend { display:flex; gap:14px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
 </style>
 </head>
@@ -112,50 +115,54 @@
 
   <!-- Step 3: sort tabs -->
   <!-- Heatmap: sectors and stocks, sized by company value, colored by today's move -->
-  <!-- Markets cards (CNBC style): swipe between PRE-MKT (futures) and US (indexes) -->
-  <div class="mkt" id="mkt">
-    <div class="mkt-card" id="card-pre">
-      <div class="mkt-h"><b>PRE-MKT</b><span class="mkt-tag">Futures · delayed ~10 min</span></div>
-      <a class="mkt-hl" id="hl-pre" target="_blank" rel="noopener"></a>
-      <div class="tradingview-widget-container">
-        <div class="tradingview-widget-container__widget"></div>
-        <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
-        {
-          "symbols": [
-            { "proName": "CBOT_MINI:YM1!", "title": "DOW FUT" },
-            { "proName": "CME_MINI:ES1!", "title": "S&P FUT" },
-            { "proName": "CME_MINI:NQ1!", "title": "NAS FUT" }
-          ],
-          "colorTheme": "dark",
-          "isTransparent": true,
-          "showSymbolLogo": false,
-          "locale": "en"
-        }
-        </script>
-      </div>
+  <!-- Markets (CNBC style): US indexes and PRE-MKT futures tabs, above the heatmap -->
+  <div class="mkt">
+    <div class="mkt-tabs">
+      <button data-mkt="us">US</button>
+      <button data-mkt="pre">PRE-MKT</button>
+      <span class="mkt-tag" id="mkt-tag"></span>
     </div>
-    <div class="mkt-card" id="card-us">
-      <div class="mkt-h"><b>US</b><span class="mkt-tag live">Live</span></div>
-      <a class="mkt-hl" id="hl-us" target="_blank" rel="noopener"></a>
-      <div class="tradingview-widget-container">
-        <div class="tradingview-widget-container__widget"></div>
-        <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
-        {
-          "symbols": [
-            { "proName": "FOREXCOM:DJI", "title": "DJIA" },
-            { "proName": "FOREXCOM:SPXUSD", "title": "S&P 500" },
-            { "proName": "FOREXCOM:NSXUSD", "title": "NASDAQ 100" }
-          ],
-          "colorTheme": "dark",
-          "isTransparent": true,
-          "showSymbolLogo": false,
-          "locale": "en"
-        }
-        </script>
-      </div>
+    <div id="mkt-us">
+      <div class="idx-row" id="idxRow"></div>
+    <div class="tradingview-widget-container">
+      <div class="tradingview-widget-container__widget"></div>
+      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
+      {
+        "symbols": [
+          { "proName": "FOREXCOM:DJI", "title": "DJIA" },
+          { "proName": "FOREXCOM:SPXUSD", "title": "S&P 500" },
+          { "proName": "FOREXCOM:NSXUSD", "title": "NASDAQ 100" },
+          { "proName": "FOREXCOM:US2000", "title": "RUSS 2K" }
+        ],
+        "colorTheme": "dark",
+        "isTransparent": true,
+        "showSymbolLogo": false,
+        "locale": "en"
+      }
+      </script>
     </div>
+    </div>
+    <div id="mkt-pre">
+    <div class="tradingview-widget-container">
+      <div class="tradingview-widget-container__widget"></div>
+      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
+      {
+        "symbols": [
+          { "proName": "CBOT_MINI:YM1!", "title": "DOW FUT" },
+          { "proName": "CME_MINI:ES1!", "title": "S&P FUT" },
+          { "proName": "CME_MINI:NQ1!", "title": "NAS FUT" },
+          { "proName": "CME_MINI:RTY1!", "title": "RUSS FUT" }
+        ],
+        "colorTheme": "dark",
+        "isTransparent": true,
+        "showSymbolLogo": false,
+        "locale": "en"
+      }
+      </script>
+    </div>
+    </div>
+    <a class="mkt-hl" id="mkt-hl" target="_blank" rel="noopener"></a>
   </div>
-  <div class="mkt-dots"><i></i><i></i></div>
 
   <h2 style="margin-top:12px">Heatmap</h2>
   <div class="sub" style="margin-bottom:8px;white-space:normal">Bigger tile = bigger company. Tap a tile for its news.</div>
@@ -290,12 +297,13 @@ function connectSocket() {
   if (!apiKey) return;
   if (socket) socket.close();
   socket = new WebSocket(`wss://ws.finnhub.io?token=${apiKey}`);
-  socket.onopen = () => { setStatus(true); symbols.forEach(subscribe); };
+  socket.onopen = () => { setStatus(true); symbols.forEach(subscribe); US_INDEXES.forEach(i => subscribe(i.etf)); };
   socket.onclose = () => { setStatus(false); setTimeout(connectSocket, 5000); }; // auto-reconnect
   socket.onmessage = e => {
     const data = JSON.parse(e.data);
     if (data.type !== "trade") return;
     data.data.forEach(t => {
+      if (idxQuotes[t.s]) idxQuotes[t.s].price = t.p;   // index fund trade (blocks redraw every 5 s)
       const q = quotes[t.s];
       if (!q) return;
       const old = q.price;
@@ -326,7 +334,9 @@ async function addSymbol() {
 }
 function deleteSymbol(sym) {
   symbols = symbols.filter(s => s !== sym);
-  delete quotes[sym]; unsubscribe(sym); save(); render();
+  delete quotes[sym];
+  if (!US_INDEXES.some(i => i.etf === sym)) unsubscribe(sym); // keep index funds streaming
+  save(); render();
 }
 
 // ---------- Rendering ----------
@@ -347,6 +357,7 @@ function render() {
     </div>`).join("");
   list.forEach(s => updateRow(s));
   drawHeatmap();
+  drawIndexes();
 }
 
 function updateRow(sym, flash) {
@@ -632,32 +643,56 @@ function drawSignals() {
 
 $("sigBtn").onclick = loadSignals;
 
-// ---------- Market cards ----------
-// Like CNBC: before the US open (weekdays, midnight–6:30 AM PT) PRE-MKT comes first; otherwise US comes first.
-function orderMarketCards() {
-  const pt = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
-  const mins = pt.getHours() * 60 + pt.getMinutes(), weekday = pt.getDay() >= 1 && pt.getDay() <= 5;
-  const preFirst = weekday && mins < 390;
-  $("card-pre").style.order = preFirst ? 0 : 1;
-  $("card-us").style.order  = preFirst ? 1 : 0;
-  updateDots();
+// ---------- US index blocks (colored like the heatmap) ----------
+// Finnhub's free plan has no index data, so each block uses the fund that tracks the index.
+// Its % move (and color) matches the index; the real index level is in the row underneath.
+const US_INDEXES = [
+  { etf: "DIA", name: "DJIA" },
+  { etf: "SPY", name: "S&P 500" },
+  { etf: "QQQ", name: "NASDAQ 100" },
+  { etf: "IWM", name: "RUSS 2K" },
+];
+let idxQuotes = {};
+async function loadIndexes() {
+  for (const { etf } of US_INDEXES) {
+    const q = await api(`/quote?symbol=${etf}`, true);
+    if (q && q.c) idxQuotes[etf] = { price: q.c, prevClose: q.pc };
+  }
+  drawIndexes();
 }
-function updateDots() {
-  const box = $("mkt"), cards = [...box.children].sort((a, b) => a.style.order - b.style.order);
-  const i = Math.round(box.scrollLeft / (cards[0].offsetWidth + 12));
-  document.querySelectorAll(".mkt-dots i").forEach((d, k) => d.classList.toggle("on", k === i));
+function drawIndexes() {
+  $("idxRow").innerHTML = US_INDEXES.map(({ etf, name }) => {
+    const q = idxQuotes[etf], p = pct(q), { bg, fg } = heatColor(p);
+    const arrow = p == null ? "" : p > 0 ? "▲" : p < 0 ? "▼" : "■";
+    return `<div class="idx-b" style="background:${bg};color:${fg}">
+      <div class="n">${name}</div>
+      <div class="c"><span>${arrow}</span><span>${p == null ? "—" : (p > 0 ? "+" : "") + p.toFixed(2) + "%"}</span></div>
+      <div class="f">via ${etf}${q ? " $" + q.price.toFixed(2) : ""}</div>
+    </div>`;
+  }).join("");
 }
-$("mkt").addEventListener("scroll", updateDots, { passive: true });
-orderMarketCards();
-setInterval(orderMarketCards, 5 * 60 * 1000);
 
-// Card headline = latest market news story (filled in by loadMarketNews)
+// ---------- Market tabs (US / PRE-MKT) ----------
+function showMkt(k) {
+  document.querySelectorAll(".mkt-tabs button").forEach(b => b.classList.toggle("on", b.dataset.mkt === k));
+  $("mkt-us").style.display  = k === "us"  ? "" : "none";
+  $("mkt-pre").style.display = k === "pre" ? "" : "none";
+  $("mkt-tag").className = "mkt-tag" + (k === "us" ? " live" : "");
+  $("mkt-tag").textContent = k === "us" ? "Live" : "Delayed ~10 min";
+}
+document.querySelectorAll(".mkt-tabs button").forEach(b => b.onclick = () => showMkt(b.dataset.mkt));
+// Like CNBC: weekdays before the 6:30 AM PT open, start on PRE-MKT; otherwise on US.
+(() => {
+  const pt = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
+  const preFirst = pt.getDay() >= 1 && pt.getDay() <= 5 && pt.getHours() * 60 + pt.getMinutes() < 390;
+  showMkt(preFirst ? "pre" : "us");
+})();
+
+// Headline under the tabs = latest market news story (filled in by loadMarketNews)
 function setMarketHeadline(n) {
-  ["hl-pre", "hl-us"].forEach(id => {
-    const a = $(id);
-    a.textContent = n?.headline || "";
-    a.href = n && /^https?:\/\//.test(n.url) ? n.url : "#";
-  });
+  const a = $("mkt-hl");
+  a.textContent = n?.headline || "";
+  a.href = n && /^https?:\/\//.test(n.url) ? n.url : "#";
 }
 
 // ---------- Price alerts ----------
@@ -719,6 +754,8 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
 function start() {
   $("keybox").style.display = "none";
   render(); connectSocket();
+  loadIndexes();
+  setInterval(loadIndexes, 60 * 1000);                      // index blocks: full refresh every minute
   // Prices first; then news and signals. The api() queue spaces out the calls.
   loadAll().then(() => { loadMarketNews(); autoSignals(); loadStockNews(); });
   setInterval(tick, 5000);                                  // prices, sorting, heatmap: every 5 s
