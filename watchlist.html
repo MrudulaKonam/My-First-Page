@@ -69,6 +69,11 @@
   h3 { font-size:16px; margin:8px 0 4px; } h3.pos { color:var(--up); } h3.neg { color:var(--down); }
   .chip { display:inline-block; font-size:11px; font-weight:700; padding:2px 6px; border-radius:6px; background:#252b35; color:var(--text); margin-right:6px; vertical-align:1px; }
   .empty { color:var(--muted); font-size:14px; padding:14px 0; }
+  .mkt { background:#f1f1f1; border-radius:10px; padding:10px 12px 14px; margin:12px 0 20px; color:#111; }
+  .mkt-tabs { display:flex; gap:22px; border-bottom:2px solid #d0d0d0; margin-bottom:12px; }
+  .mkt-tabs button { background:none; border:none; border-radius:0; padding:6px 0; margin-bottom:-2px; font-size:17px; font-weight:700; color:#777; border-bottom:4px solid transparent; letter-spacing:.3px; }
+  .mkt-tabs button.on { color:#1a4f9c; border-bottom-color:#1a4f9c; }
+  .mkt-note { color:#666; font-size:12px; margin-top:8px; }
   .legend { display:flex; gap:14px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
 </style>
 </head>
@@ -102,6 +107,54 @@
 
   <!-- Step 3: sort tabs -->
   <!-- Heatmap: sectors and stocks, sized by company value, colored by today's move -->
+  <!-- Markets strip (CNBC style): US indexes and US futures, above the heatmap -->
+  <div class="mkt">
+    <div class="mkt-tabs">
+      <button class="on" data-mkt="us">US</button>
+      <button data-mkt="fut">FUTURES <small style="font-size:11px;font-weight:600">(delayed)</small></button>
+    </div>
+    <div id="mkt-us">
+      <div class="tradingview-widget-container">
+        <div class="tradingview-widget-container__widget"></div>
+        <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
+        {
+          "symbols": [
+            { "proName": "FOREXCOM:DJI",    "title": "Dow Jones" },
+            { "proName": "FOREXCOM:SPXUSD", "title": "S&P 500" },
+            { "proName": "FOREXCOM:NSXUSD", "title": "Nasdaq 100" },
+            { "proName": "FOREXCOM:US2000", "title": "Russell 2000" }
+          ],
+          "colorTheme": "light",
+          "isTransparent": true,
+          "showSymbolLogo": false,
+          "locale": "en"
+        }
+        </script>
+      </div>
+      <div class="mkt-note">Live index levels from TradingView (free). They track the official index very closely.</div>
+    </div>
+    <div id="mkt-fut" style="display:none">
+      <div class="tradingview-widget-container">
+        <div class="tradingview-widget-container__widget"></div>
+        <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
+        {
+          "symbols": [
+            { "proName": "CBOT_MINI:YM1!", "title": "Dow fut" },
+            { "proName": "CME_MINI:ES1!",  "title": "S&P 500 fut" },
+            { "proName": "CME_MINI:NQ1!",  "title": "Nasdaq fut" },
+            { "proName": "CME_MINI:RTY1!", "title": "Russell fut" }
+          ],
+          "colorTheme": "light",
+          "isTransparent": true,
+          "showSymbolLogo": false,
+          "locale": "en"
+        }
+        </script>
+      </div>
+      <div class="mkt-note"><b style="color:#b3261e">⚠ Delayed ~10 min.</b> Not live: check your broker's app before buying. For live moves outside market hours, use the US tab, which updates nearly 24 hours on weekdays.</div>
+    </div>
+  </div>
+
   <h2 style="margin-top:12px">Heatmap</h2>
   <div class="sub" style="margin-bottom:8px;white-space:normal">Bigger tile = bigger company. Tap a tile for its news.</div>
   <div id="heatmap"></div>
@@ -574,6 +627,12 @@ function drawSignals() {
 }
 
 $("sigBtn").onclick = loadSignals;
+
+document.querySelectorAll(".mkt-tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".mkt-tabs button").forEach(x => x.classList.toggle("on", x === b));
+  $("mkt-us").style.display  = b.dataset.mkt === "us"  ? "" : "none";
+  $("mkt-fut").style.display = b.dataset.mkt === "fut" ? "" : "none";
+});
 
 // ---------- Price alerts ----------
 // One alert per stock, per direction, per day, when its daily move crosses your threshold.
