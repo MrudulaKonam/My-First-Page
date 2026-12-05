@@ -148,10 +148,10 @@
       <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
       {
         "symbols": [
-          { "proName": "CBOT_MINI:YM1!", "title": "DOW FUT" },
-          { "proName": "CME_MINI:ES1!", "title": "S&P FUT" },
-          { "proName": "CME_MINI:NQ1!", "title": "NAS FUT" },
-          { "proName": "CME_MINI:RTY1!", "title": "RUSS FUT" }
+          { "proName": "OANDA:US30USD", "title": "DOW (pre-mkt)" },
+          { "proName": "OANDA:SPX500USD", "title": "S&P 500 (pre-mkt)" },
+          { "proName": "OANDA:NAS100USD", "title": "NASDAQ 100 (pre-mkt)" },
+          { "proName": "OANDA:US2000USD", "title": "RUSS 2K (pre-mkt)" }
         ],
         "colorTheme": "dark",
         "isTransparent": true,
@@ -677,8 +677,8 @@ function showMkt(k) {
   document.querySelectorAll(".mkt-tabs button").forEach(b => b.classList.toggle("on", b.dataset.mkt === k));
   $("mkt-us").style.display  = k === "us"  ? "" : "none";
   $("mkt-pre").style.display = k === "pre" ? "" : "none";
-  $("mkt-tag").className = "mkt-tag" + (k === "us" ? " live" : "");
-  $("mkt-tag").textContent = k === "us" ? "Live" : "Delayed ~10 min";
+  $("mkt-tag").className = "mkt-tag live";
+  $("mkt-tag").textContent = k === "us" ? "Live" : "Live · futures-based, 24 hr";
 }
 document.querySelectorAll(".mkt-tabs button").forEach(b => b.onclick = () => showMkt(b.dataset.mkt));
 // Like CNBC: weekdays before the 6:30 AM PT open, start on PRE-MKT; otherwise on US.
