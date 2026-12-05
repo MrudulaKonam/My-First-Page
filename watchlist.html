@@ -69,11 +69,16 @@
   h3 { font-size:16px; margin:8px 0 4px; } h3.pos { color:var(--up); } h3.neg { color:var(--down); }
   .chip { display:inline-block; font-size:11px; font-weight:700; padding:2px 6px; border-radius:6px; background:#252b35; color:var(--text); margin-right:6px; vertical-align:1px; }
   .empty { color:var(--muted); font-size:14px; padding:14px 0; }
-  .mkt { background:#f1f1f1; border-radius:10px; padding:10px 12px 14px; margin:12px 0 20px; color:#111; }
-  .mkt-tabs { display:flex; gap:22px; border-bottom:2px solid #d0d0d0; margin-bottom:12px; }
-  .mkt-tabs button { background:none; border:none; border-radius:0; padding:6px 0; margin-bottom:-2px; font-size:17px; font-weight:700; color:#777; border-bottom:4px solid transparent; letter-spacing:.3px; }
-  .mkt-tabs button.on { color:#1a4f9c; border-bottom-color:#1a4f9c; }
-  .mkt-note { color:#666; font-size:12px; margin-top:8px; }
+  .mkt { display:flex; gap:12px; overflow-x:auto; scroll-snap-type:x mandatory; -webkit-overflow-scrolling:touch; margin:12px 0 6px; padding-bottom:4px; }
+  .mkt-card { flex:0 0 88%; scroll-snap-align:start; background:#1f242b; border:none; border-radius:4px; padding:14px 14px 8px; }
+  .mkt-h { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .mkt-h b { font-size:20px; letter-spacing:.3px; color:#fff; }
+  .mkt-tag { font-size:13px; font-weight:600; color:#5fa8ff; white-space:nowrap; }
+  .mkt-tag.live::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--up); margin-right:5px; }
+  .mkt-hl { font-size:16px; line-height:1.35; margin:6px 0 6px; min-height:20px; color:#d7dce3; text-decoration:none; display:block; }
+  .mkt-dots { display:flex; justify-content:center; gap:6px; margin-bottom:16px; }
+  .mkt-dots i { width:6px; height:6px; border-radius:50%; background:var(--line); }
+  .mkt-dots i.on { background:#5fa8ff; }
   .legend { display:flex; gap:14px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
 </style>
 </head>
@@ -107,53 +112,50 @@
 
   <!-- Step 3: sort tabs -->
   <!-- Heatmap: sectors and stocks, sized by company value, colored by today's move -->
-  <!-- Markets strip (CNBC style): US indexes and US futures, above the heatmap -->
-  <div class="mkt">
-    <div class="mkt-tabs">
-      <button class="on" data-mkt="us">US</button>
-      <button data-mkt="fut">FUTURES <small style="font-size:11px;font-weight:600">(delayed)</small></button>
-    </div>
-    <div id="mkt-us">
+  <!-- Markets cards (CNBC style): swipe between PRE-MKT (futures) and US (indexes) -->
+  <div class="mkt" id="mkt">
+    <div class="mkt-card" id="card-pre">
+      <div class="mkt-h"><b>PRE-MKT</b><span class="mkt-tag">Futures · delayed ~10 min</span></div>
+      <a class="mkt-hl" id="hl-pre" target="_blank" rel="noopener"></a>
       <div class="tradingview-widget-container">
         <div class="tradingview-widget-container__widget"></div>
         <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
         {
           "symbols": [
-            { "proName": "FOREXCOM:DJI",    "title": "Dow Jones" },
+            { "proName": "CBOT_MINI:YM1!", "title": "DOW FUT" },
+            { "proName": "CME_MINI:ES1!", "title": "S&P FUT" },
+            { "proName": "CME_MINI:NQ1!", "title": "NAS FUT" }
+          ],
+          "colorTheme": "dark",
+          "isTransparent": true,
+          "showSymbolLogo": false,
+          "locale": "en"
+        }
+        </script>
+      </div>
+    </div>
+    <div class="mkt-card" id="card-us">
+      <div class="mkt-h"><b>US</b><span class="mkt-tag live">Live</span></div>
+      <a class="mkt-hl" id="hl-us" target="_blank" rel="noopener"></a>
+      <div class="tradingview-widget-container">
+        <div class="tradingview-widget-container__widget"></div>
+        <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
+        {
+          "symbols": [
+            { "proName": "FOREXCOM:DJI", "title": "DJIA" },
             { "proName": "FOREXCOM:SPXUSD", "title": "S&P 500" },
-            { "proName": "FOREXCOM:NSXUSD", "title": "Nasdaq 100" },
-            { "proName": "FOREXCOM:US2000", "title": "Russell 2000" }
+            { "proName": "FOREXCOM:NSXUSD", "title": "NASDAQ 100" }
           ],
-          "colorTheme": "light",
+          "colorTheme": "dark",
           "isTransparent": true,
           "showSymbolLogo": false,
           "locale": "en"
         }
         </script>
       </div>
-      <div class="mkt-note">Live index levels from TradingView (free). They track the official index very closely.</div>
-    </div>
-    <div id="mkt-fut" style="display:none">
-      <div class="tradingview-widget-container">
-        <div class="tradingview-widget-container__widget"></div>
-        <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-tickers.js" async>
-        {
-          "symbols": [
-            { "proName": "CBOT_MINI:YM1!", "title": "Dow fut" },
-            { "proName": "CME_MINI:ES1!",  "title": "S&P 500 fut" },
-            { "proName": "CME_MINI:NQ1!",  "title": "Nasdaq fut" },
-            { "proName": "CME_MINI:RTY1!", "title": "Russell fut" }
-          ],
-          "colorTheme": "light",
-          "isTransparent": true,
-          "showSymbolLogo": false,
-          "locale": "en"
-        }
-        </script>
-      </div>
-      <div class="mkt-note"><b style="color:#b3261e">⚠ Delayed ~10 min.</b> Not live: check your broker's app before buying. For live moves outside market hours, use the US tab, which updates nearly 24 hours on weekdays.</div>
     </div>
   </div>
+  <div class="mkt-dots"><i></i><i></i></div>
 
   <h2 style="margin-top:12px">Heatmap</h2>
   <div class="sub" style="margin-bottom:8px;white-space:normal">Bigger tile = bigger company. Tap a tile for its news.</div>
@@ -495,7 +497,9 @@ function drawStockNews(all) {
 // Section 2: general market news
 async function loadMarketNews() {
   const items = await api(`/news?category=general`);
-  drawNews((Array.isArray(items) ? items : []).slice(0, 10), "news");
+  const list = Array.isArray(items) ? items : [];
+  drawNews(list.slice(0, 10), "news");
+  setMarketHeadline(list[0]);
   $("marketNewsStatus").textContent = "Updated " + clock() + ".";
 }
 
@@ -628,11 +632,33 @@ function drawSignals() {
 
 $("sigBtn").onclick = loadSignals;
 
-document.querySelectorAll(".mkt-tabs button").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".mkt-tabs button").forEach(x => x.classList.toggle("on", x === b));
-  $("mkt-us").style.display  = b.dataset.mkt === "us"  ? "" : "none";
-  $("mkt-fut").style.display = b.dataset.mkt === "fut" ? "" : "none";
-});
+// ---------- Market cards ----------
+// Like CNBC: before the US open (weekdays, midnight–6:30 AM PT) PRE-MKT comes first; otherwise US comes first.
+function orderMarketCards() {
+  const pt = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles" }));
+  const mins = pt.getHours() * 60 + pt.getMinutes(), weekday = pt.getDay() >= 1 && pt.getDay() <= 5;
+  const preFirst = weekday && mins < 390;
+  $("card-pre").style.order = preFirst ? 0 : 1;
+  $("card-us").style.order  = preFirst ? 1 : 0;
+  updateDots();
+}
+function updateDots() {
+  const box = $("mkt"), cards = [...box.children].sort((a, b) => a.style.order - b.style.order);
+  const i = Math.round(box.scrollLeft / (cards[0].offsetWidth + 12));
+  document.querySelectorAll(".mkt-dots i").forEach((d, k) => d.classList.toggle("on", k === i));
+}
+$("mkt").addEventListener("scroll", updateDots, { passive: true });
+orderMarketCards();
+setInterval(orderMarketCards, 5 * 60 * 1000);
+
+// Card headline = latest market news story (filled in by loadMarketNews)
+function setMarketHeadline(n) {
+  ["hl-pre", "hl-us"].forEach(id => {
+    const a = $(id);
+    a.textContent = n?.headline || "";
+    a.href = n && /^https?:\/\//.test(n.url) ? n.url : "#";
+  });
+}
 
 // ---------- Price alerts ----------
 // One alert per stock, per direction, per day, when its daily move crosses your threshold.
